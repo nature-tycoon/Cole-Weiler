@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>A garden gate</title>
+<style id="gate-style">
+*{box-sizing:border-box}[hidden]{display:none!important}html{background:#5a6f4e}body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:1rem;color:#263f3b;font:400 1.0625rem/1.5 system-ui,sans-serif}
+main{width:min(25rem,100%);background:#f8f2e4;border-radius:8px;padding:2.2rem 2rem;box-shadow:0 10px 30px rgb(30 44 38/.35)}h1{font:400 2rem/1.15 "Iowan Old Style",Baskerville,Georgia,serif;margin:0 0 .5rem}p{margin:0 0 1.3rem}
+label{display:block;font-weight:650;margin-bottom:.35rem}input,button{font:inherit;width:100%;border-radius:8px;padding:.7rem .85rem}input{background:#fffcf3;color:inherit;border:1.5px solid #8f967f}button{margin-top:.9rem;border:0;background:#263f3b;color:#f8f2e4;font-weight:650;cursor:pointer}button:disabled{opacity:.75}
+:focus-visible{outline:3px solid #263f3b;outline-offset:3px}#trouble{color:#98332f;font-weight:600;margin:.7rem 0 0}#trouble:empty{display:none}
+</style>
+</head>
+<body>
+<main id="gate" hidden>
+  <h1>The gate is closed</h1>
+  <p>Say the magic words to come in.</p>
+  <form>
+    <label for="words">Passphrase</label>
+    <input id="words" type="password" autocomplete="current-password" autocapitalize="none" maxlength="200" required>
+    <p id="trouble" role="alert"></p>
+    <button>Open the gate</button>
+  </form>
+</main>
+<noscript>This page needs JavaScript.</noscript>
+<script type="module">
+// Everything past this page is in garden.bin, encrypted. The passphrase never leaves the browser.
+const $ = s => document.querySelector(s), form = $('form'), button = $('button'), trouble = $('#trouble');
+const plain = s => { const t = String(s).normalize('NFKC').toLowerCase(); return t.replace(/[^\p{L}\p{N}]+/gu, ' ').trim() || t.trim(); };
+let bin;
+const fetched = fetch('garden.bin', { cache: 'no-cache' }).then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); }).then(b => { bin = b; });
+fetched.catch(() => {});
+
+// The key is remembered in a form that this browser can use but never read back out.
+const keep = (mode, act) => new Promise((yes, no) => {
+  const open = indexedDB.open('garden-gate', 1); open.onupgradeneeded = () => open.result.createObjectStore('keys'); open.onerror = no;
+  open.onsuccess = () => { const db = open.result, t = db.transaction('keys', mode), q = act(t.objectStore('keys')); t.oncomplete = () => { db.close(); yes(q.result); }; t.onerror = t.onabort = no; };
+});
+async function keyFrom(words) {
+  const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode(plain(words)), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bin.slice(4, 20), iterations: new DataView(bin).getUint32(0) }, raw, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+}
+const unlock = key => crypto.subtle.decrypt({ name: 'AES-GCM', iv: bin.slice(20, 32) }, key, bin.slice(32));
+
+async function enter(open) {
+  const size = new DataView(open).getUint32(0), g = JSON.parse(new TextDecoder().decode(new Uint8Array(open, 4, size)));
+  const covers = new Map(); let at = 4 + size;
+  for (const c of g.covers) { covers.set(c.id, URL.createObjectURL(new Blob([open.slice(at, at + c.size)], { type: c.type }))); at += c.size; }
+  window.HELD_GARDEN = { data: g.data, cover: id => covers.get(id) };
+  $('#gate-style').remove(); document.head.insertAdjacentHTML('beforeend', g.head);
+  const style = document.createElement('style'); style.textContent = g.css; document.head.append(style);
+  document.body.innerHTML = g.body; document.title = 'Reading garden';
+  const at_ = {}; for (const m of g.modules) at_[m.name] = URL.createObjectURL(new Blob([m.text.replace(/(from\s*')\.\/([\w-]+\.js)'/g, (_, a, n) => `${a}${at_[n]}'`)], { type: 'text/javascript' }));
+  await import(at_['app.js']);
+}
+form.onsubmit = async e => {
+  e.preventDefault(); button.disabled = true; button.textContent = 'Opening…'; trouble.textContent = '';
+  let open;
+  try {
+    await fetched; const key = await keyFrom($('#words').value);
+    try { open = await unlock(key); } catch { trouble.textContent = 'Those aren’t the words. Try again.'; $('#words').select(); }
+    if (open) await keep('readwrite', s => s.put(key, 'key')).catch(() => {});
+  } catch { trouble.textContent = 'The garden didn’t load. Check your connection, then reload.'; }
+  if (open) return enter(open);
+  button.disabled = false; button.textContent = 'Open the gate';
+};
+if (!isSecureContext) location.protocol = 'https:';
+else {
+  let open; try { const key = await keep('readonly', s => s.get('key')); if (key) { await fetched; open = await unlock(key); } } catch {}
+  if (open) await enter(open); else { $('#gate').hidden = false; $('#words').focus(); }
+}
+</script>
+</body>
+</html>
